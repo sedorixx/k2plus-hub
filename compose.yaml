@@ -70,6 +70,43 @@ services:
       SNAPSHOT_INTERVAL_SEC: ${SNAPSHOT_INTERVAL_SEC:-10}
       DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
 
+  camera:
+    build:
+      context: ./camera
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PRINTER_NAME: ${PRINTER_NAME:-k2plus}
+      MOONRAKER_HOST: ${MOONRAKER_HOST:?set in .env}
+      CAMERA_HOST: ${CAMERA_HOST:-${MOONRAKER_HOST}}
+      CAMERA_PORT: ${CAMERA_PORT:-8000}
+      CAMERA_SNAPSHOT_INTERVAL: ${CAMERA_SNAPSHOT_INTERVAL:-30}
+      TIMELAPSE_ENABLED: ${TIMELAPSE_ENABLED:-true}
+      SNAPSHOT_DIR: /snapshots
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+    volumes:
+      - snapshots_data:/snapshots
+
+  webui:
+    build:
+      context: ./webui
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+      SNAPSHOT_DIR: /snapshots
+    ports:
+      - "${WEBUI_PORT:-5001}:5000"
+    volumes:
+      - snapshots_data:/snapshots:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./:/app:ro
+
 volumes:
   timescale_data:
   grafana_data:
+  snapshots_data:
