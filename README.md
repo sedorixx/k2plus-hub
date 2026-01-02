@@ -50,7 +50,23 @@ Ein Data-Hub und Monitoring-System für den **Creality K2 Plus** 3D-Drucker. Sam
 
 ## Setup
 
-### 1. Umgebungsvariablen konfigurieren
+### Schnellstart (empfohlen)
+
+Das Setup-Skript führt dich durch die Einrichtung:
+
+```bash
+./setup.sh
+```
+
+Das Skript:
+1. Prüft ob Docker läuft
+2. Erstellt `.env` aus `.env.example`
+3. Startet alle Container
+4. Zeigt Status und Zugriffs-URLs
+
+### Manuelle Einrichtung
+
+#### 1. Umgebungsvariablen konfigurieren
 
 ```bash
 cp .env.example .env
@@ -67,13 +83,13 @@ POSTGRES_PASSWORD=dein-sicheres-passwort
 GRAFANA_ADMIN_PASSWORD=dein-admin-passwort
 ```
 
-### 2. System starten
+#### 2. System starten
 
 ```bash
 docker compose up -d
 ```
 
-### 3. Status prüfen
+#### 3. Status prüfen
 
 ```bash
 docker compose ps
@@ -110,24 +126,32 @@ Dies nutzt den Caddy Proxy und vermeidet CORS-Probleme.
 
 Nach dem Start sind folgende Dashboards verfügbar (im Ordner "K2 Plus"):
 
-### 1. Temperatures
+### 1. Overview (Empfohlen als Start)
+- Printer Status auf einen Blick
+- Progress Gauge
+- Live Temperaturen (Extruder, Bed, Chamber)
+- Aktueller Print (Dateiname, Dauer, Filament)
+- Temperature Trends
+- Letzte Print Jobs
+
+### 2. Temperatures
 - Extruder/Bed/Chamber/MCU Temperaturen
 - Aktuelle und Ziel-Temperaturen
 - 5s Refresh
 
-### 2. Print Progress
+### 3. Print Progress
 - Print Status & Progress Gauge
 - Aktueller Dateiname
 - Druckdauer & Filamentverbrauch
 - Liste der letzten Print Jobs
 
-### 3. System & Fans
+### 4. System & Fans
 - PWM Outputs (Lüfter)
 - Fan Speed (RPM)
 - Motion/Velocity
 - CPU/Memory Stats
 
-### 4. Events
+### 5. Events
 - Event Log (letzte 200 Events)
 - Event Type Distribution
 - Events Over Time
