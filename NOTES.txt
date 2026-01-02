@@ -1,22 +1,30 @@
 K2 PLUS HUB (Modus A) – Quick Notes
 =================================
 
-Stand (2026-01-01)
------------------
+Stand (2026-01-02) - PRODUCTION READY
+--------------------------------------
 Ziel: Mini-PC als Companion/Data-Hub für Creality K2 Plus.
 - CFS (Multicolor) bleibt am Drucker aktiv.
-- Mini-PC übernimmt: UI (Fluidd), Proxy, Telemetrie (TimescaleDB), Dashboards (Grafana), Remote-Zugriff (Cloudflare Tunnel optional).
+- Mini-PC übernimmt: UI (Fluidd), Proxy, Telemetrie (TimescaleDB), Dashboards (Grafana), 
+  Kamera-Snapshots, Timelapse, Web-UI, Remote-Zugriff (LogMeIn Hamachi).
 - Drucker-IP/Moonraker: 192.168.178.83:7125
 - Kamera (WebRTC): http://192.168.178.83:8000/  (WebRTC Offer/Answer Endpoint: /call/webrtc_local)
 
 Ordnerstruktur
 --------------
-compose.yaml                   Docker-Stack (gateway+fluidd+timescaledb+grafana+collector + optional cloudflared)
-.env / .env.example            Konfiguration/Secrets
+compose.yaml                   Docker-Stack (7 Services: gateway, fluidd, timescaledb, grafana, 
+                               collector, camera, webui)
+.env / .env.example            Konfiguration/Secrets (inkl. Kamera-Settings)
 caddy/Caddyfile                Same-Origin Proxy: /moonraker -> Drucker Moonraker
 collector/                     Moonraker WebSocket Collector (schreibt metrics/events/jobs)
+camera/                        Snapshot-Service mit Timelapse-Support
+webui/                         Flask Web-Dashboard (Port 5001)
 db/init.sql                    Timescale Schema (jobs, metrics, events)
-grafana/provisioning/          Grafana Datasource Provisioning
+db/retention_policies.sql      Datenkompression & Retention (optional)
+grafana/provisioning/          Grafana Datasource + 7 Dashboards
+scripts/                       Hilfs-Scripts (timelapse, backup, etc.)
+setup.sh                       Automatische Ersteinrichtung
+maintenance.sh                 System-Wartung Tool
 
 Wichtiges Konzept (CORS vermeiden)
 ---------------------------------
@@ -43,10 +51,14 @@ Erststart (Mac oder später Ubuntu)
 
 URLs lokal
 ----------
+Web-UI:                http://localhost:5001/   ⭐ Haupt-Dashboard NEU!
 Fluidd (via gateway):  http://localhost:8080/
 Moonraker (via gateway): http://localhost:8080/moonraker
 Grafana:               http://localhost:3000/
-TimescaleDB:           localhost:5432 (nur falls Port gemappt ist)
+  - Overview:          http://localhost:3000/d/k2plus-overview
+  - Mobile:            http://localhost:3000/d/k2plus-mobile   ⭐ NEU!
+  - Camera:            http://localhost:3000/d/k2plus-camera   ⭐ NEU!
+TimescaleDB:           localhost:5432
 
 Remote Access (LogMeIn Hamachi – optional)
 -------------------------------------------
@@ -82,9 +94,25 @@ Collector Hinweise
 - SAMPLE_INTERVAL_SEC: Metrik-Schreibintervall (default 1s)
 - SNAPSHOT_INTERVAL_SEC: state_snapshot Event (default 10s; enthält u.a. filament_rack/box)
 
-Nächste sinnvolle Verbesserungen (Backlog)
-------------------------------------------
-1) Grafana Dashboards provisionieren (Temperaturen, Chamber, Fans, Print-Progress, Event-Log).
-2) Timescale Retention/Compression Policies (z.B. Rohdaten 30-90 Tage, danach compress).
-3) Optionale Automatisierung: Node-RED oder Home Assistant (Notifications bei error/cancelled).
-4) Kamera: WebRTC Remote kann tricky sein; alternativ Snapshots/Restream Service planen.
+Implementierte Features (2026-01-02)
+------------------------------------
+✅ 7 Grafana Dashboards (Overview, Temps, Progress, System, Events, Camera, Mobile)
+✅ TimescaleDB Retention/Compression Policies vorbereitet
+✅ Kamera-Service mit automatischen Snapshots (alle 30s)
+✅ Timelapse-Support (Job-spezifische Ordner)
+✅ Timelapse-Generator Script (MP4 mit ffmpeg)
+✅ Web-UI Dashboard (Flask, Port 5001)
+✅ Mobile-optimiertes Dashboard
+✅ Setup-Script für einfache Installation
+✅ Maintenance-Script für Wartung
+✅ Firmware-Backup-Script (via SSH)
+✅ Git Repository mit vollständiger Historie
+
+Mögliche zukünftige Erweiterungen
+----------------------------------
+1) Home Assistant Integration (MQTT Discovery)
+2) Telegram/Discord Notifications (bei error/cancelled)
+3) REST API für externe Tools
+4) Print-Statistics Dashboard (Erfolgsrate, Kosten)
+5) Automatic Timelapse bei Job-Ende
+6) Multi-Printer Support
