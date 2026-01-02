@@ -1,0 +1,13 @@
+:8080 {
+  encode zstd gzip
+
+  # Same-origin Moonraker proxy to avoid CORS issues when Fluidd is hosted on this box.
+  handle_path /moonraker/* {
+    reverse_proxy {env.MOONRAKER_HOST}:{env.MOONRAKER_PORT}
+  }
+
+  # Default: Fluidd UI
+  handle {
+    reverse_proxy fluidd:80
+  }
+}

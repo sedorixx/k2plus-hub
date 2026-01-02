@@ -1,0 +1,90 @@
+K2 PLUS HUB (Modus A) – Quick Notes
+=================================
+
+Stand (2026-01-01)
+-----------------
+Ziel: Mini-PC als Companion/Data-Hub für Creality K2 Plus.
+- CFS (Multicolor) bleibt am Drucker aktiv.
+- Mini-PC übernimmt: UI (Fluidd), Proxy, Telemetrie (TimescaleDB), Dashboards (Grafana), Remote-Zugriff (Cloudflare Tunnel optional).
+- Drucker-IP/Moonraker: 192.168.178.83:7125
+- Kamera (WebRTC): http://192.168.178.83:8000/  (WebRTC Offer/Answer Endpoint: /call/webrtc_local)
+
+Ordnerstruktur
+--------------
+compose.yaml                   Docker-Stack (gateway+fluidd+timescaledb+grafana+collector + optional cloudflared)
+.env / .env.example            Konfiguration/Secrets
+caddy/Caddyfile                Same-Origin Proxy: /moonraker -> Drucker Moonraker
+collector/                     Moonraker WebSocket Collector (schreibt metrics/events/jobs)
+db/init.sql                    Timescale Schema (jobs, metrics, events)
+grafana/provisioning/          Grafana Datasource Provisioning
+
+Wichtiges Konzept (CORS vermeiden)
+---------------------------------
+Fluidd läuft hinter dem lokalen gateway (Caddy) und spricht Moonraker über:
+  http://<host>:8080/moonraker
+statt direkt  http://192.168.178.83:7125
+
+=> Im Fluidd UI immer den Moonraker-Endpoint als /moonraker konfigurieren.
+
+Erststart (Mac oder später Ubuntu)
+---------------------------------
+1) .env anlegen:
+   cp .env.example .env
+   Danach mindestens setzen:
+   - POSTGRES_PASSWORD=...
+   - GRAFANA_ADMIN_PASSWORD=...
+
+2) Start:
+   docker compose up -d --build
+
+3) Logs checken:
+   docker compose ps
+   docker compose logs -f k2-collector
+
+URLs lokal
+----------
+Fluidd (via gateway):  http://localhost:8080/
+Moonraker (via gateway): http://localhost:8080/moonraker
+Grafana:               http://localhost:3000/
+TimescaleDB:           localhost:5432 (nur falls Port gemappt ist)
+
+Remote Access (LogMeIn Hamachi – optional)
+-------------------------------------------
+Voraussetzung: LogMeIn Hamachi installiert und Netzwerk erstellt.
+
+1) Hamachi auf dem Mini-PC installieren:
+   - Download: https://vpn.net
+   - Netzwerk erstellen oder beitreten
+   - Hamachi-IP notieren (z.B. 25.x.x.x)
+
+2) Von einem Remote-Rechner (ebenfalls mit Hamachi im gleichen Netzwerk):
+   - Fluidd: http://25.x.x.x:8080/
+   - Grafana: http://25.x.x.x:3000/
+
+3) Alternativ: LogMeIn Pro für vollständigen Remote-Desktop-Zugriff.
+
+KEIN Port-Forwarding am Router nötig.
+
+Datenmodell (Timescale)
+-----------------------
+jobs:
+- job_id (uuid), printer, start_time, end_time, status, filename, metadata(json)
+
+metrics (Hypertable):
+- time, printer, job_id, metric(text), value(double), tags(json)
+
+events (Hypertable):
+- time, printer, job_id, event_type(text), payload(json)
+
+Collector Hinweise
+------------------
+- Nutzt Moonraker WebSocket: ws://<MOONRAKER_HOST>:<MOONRAKER_PORT>/websocket
+- SAMPLE_INTERVAL_SEC: Metrik-Schreibintervall (default 1s)
+- SNAPSHOT_INTERVAL_SEC: state_snapshot Event (default 10s; enthält u.a. filament_rack/box)
+
+Nächste sinnvolle Verbesserungen (Backlog)
+------------------------------------------
+1) Grafana Dashboards provisionieren (Temperaturen, Chamber, Fans, Print-Progress, Event-Log).
+2) Timescale Retention/Compression Policies (z.B. Rohdaten 30-90 Tage, danach compress).
+3) Optionale Automatisierung: Node-RED oder Home Assistant (Notifications bei error/cancelled).
+4) Kamera: WebRTC Remote kann tricky sein; alternativ Snapshots/Restream Service planen.

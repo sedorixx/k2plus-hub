@@ -1,0 +1,75 @@
+services:
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      MOONRAKER_HOST: ${MOONRAKER_HOST:?set in .env}
+      MOONRAKER_PORT: ${MOONRAKER_PORT:-7125}
+    ports:
+      - "${FLUIDD_PORT:-8080}:8080"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+
+  fluidd:
+    image: ghcr.io/fluidd-core/fluidd:latest
+    restart: unless-stopped
+
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-k2hub}
+      POSTGRES_USER: ${POSTGRES_USER:-k2hub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    ports:
+      - "${TIMESCALE_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      # Pass DB env vars so provisioning can resolve ${POSTGRES_*}
+      POSTGRES_DB: ${POSTGRES_DB:-k2hub}
+      POSTGRES_USER: ${POSTGRES_USER:-k2hub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+
+  k2-collector:
+    build:
+      context: ./collector
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PRINTER_NAME: ${PRINTER_NAME:-k2plus}
+      MOONRAKER_HOST: ${MOONRAKER_HOST:?set in .env}
+      MOONRAKER_PORT: ${MOONRAKER_PORT:-7125}
+      MOONRAKER_WS_SCHEME: ${MOONRAKER_WS_SCHEME:-ws}
+      SAMPLE_INTERVAL_SEC: ${SAMPLE_INTERVAL_SEC:-1}
+      SNAPSHOT_INTERVAL_SEC: ${SNAPSHOT_INTERVAL_SEC:-10}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+
+volumes:
+  timescale_data:
+  grafana_data:
