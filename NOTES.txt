@@ -1,28 +1,32 @@
 K2 PLUS HUB (Modus A) – Quick Notes
 =================================
 
-Stand (2026-01-02) - PRODUCTION READY
---------------------------------------
-Ziel: Mini-PC als Companion/Data-Hub für Creality K2 Plus.
+Stand (2026-01-02) - PRODUCTION READY + ERWEITERT
+--------------------------------------------------
+Ziel: Mini-PC als Companion/Data-Hub für Creality K2 Plus (und weitere Drucker).
 - CFS (Multicolor) bleibt am Drucker aktiv.
 - Mini-PC übernimmt: UI (Fluidd), Proxy, Telemetrie (TimescaleDB), Dashboards (Grafana), 
-  Kamera-Snapshots, Timelapse, Web-UI, Remote-Zugriff (LogMeIn Hamachi).
-- Drucker-IP/Moonraker: 192.168.178.83:7125
+  Kamera-Snapshots, Automatische Timelapses, REST API, Web-UI, Remote-Zugriff (LogMeIn Hamachi).
+- Multi-Printer Support: Mehrere Drucker gleichzeitig überwachen
+- Drucker-IP/Moonraker (Beispiel): 192.168.178.83:7125
 - Kamera (WebRTC): http://192.168.178.83:8000/  (WebRTC Offer/Answer Endpoint: /call/webrtc_local)
 
 Ordnerstruktur
 --------------
-compose.yaml                   Docker-Stack (7 Services: gateway, fluidd, timescaledb, grafana, 
-                               collector, camera, webui)
-.env / .env.example            Konfiguration/Secrets (inkl. Kamera-Settings)
+compose.yaml                   Docker-Stack (8 Services: gateway, fluidd, timescaledb, grafana, 
+                               collector, camera, api, webui)
+                               + Optional: printer2/printer3 Services via Docker Compose Profiles
+.env / .env.example            Konfiguration/Secrets (inkl. Kamera-Settings, Multi-Printer)
 caddy/Caddyfile                Same-Origin Proxy: /moonraker -> Drucker Moonraker
 collector/                     Moonraker WebSocket Collector (schreibt metrics/events/jobs)
-camera/                        Snapshot-Service mit Timelapse-Support
+camera/                        Snapshot-Service mit Auto-Timelapse-Generierung (ffmpeg)
+api/                           REST API (FastAPI, Port 8000) für externe Tools
 webui/                         Flask Web-Dashboard (Port 5001)
-db/init.sql                    Timescale Schema (jobs, metrics, events)
+db/init.sql                    Timescale Schema (jobs, metrics, events, printers, timelapse_videos)
 db/retention_policies.sql      Datenkompression & Retention (optional)
 grafana/provisioning/          Grafana Datasource + 7 Dashboards
-scripts/                       Hilfs-Scripts (timelapse, backup, etc.)
+scripts/                       Hilfs-Scripts (timelapse, backup, add_printer, etc.)
+scripts/add_printer.sh         Neuen Drucker hinzufügen
 setup.sh                       Automatische Ersteinrichtung
 maintenance.sh                 System-Wartung Tool
 
@@ -51,13 +55,14 @@ Erststart (Mac oder später Ubuntu)
 
 URLs lokal
 ----------
-Web-UI:                http://localhost:5001/   ⭐ Haupt-Dashboard NEU!
+REST API:              http://localhost:8000/   ⭐ NEU! (Swagger: /docs)
+Web-UI:                http://localhost:5001/   (Haupt-Dashboard)
 Fluidd (via gateway):  http://localhost:8080/
 Moonraker (via gateway): http://localhost:8080/moonraker
 Grafana:               http://localhost:3000/
   - Overview:          http://localhost:3000/d/k2plus-overview
-  - Mobile:            http://localhost:3000/d/k2plus-mobile   ⭐ NEU!
-  - Camera:            http://localhost:3000/d/k2plus-camera   ⭐ NEU!
+  - Mobile:            http://localhost:3000/d/k2plus-mobile
+  - Camera:            http://localhost:3000/d/k2plus-camera
 TimescaleDB:           localhost:5432
 
 Remote Access (LogMeIn Hamachi – optional)
@@ -79,6 +84,9 @@ KEIN Port-Forwarding am Router nötig.
 
 Datenmodell (Timescale)
 -----------------------
+printers:
+- printer_name (PK), moonraker_host, moonraker_port, camera_host, camera_port, enabled, metadata(json)
+
 jobs:
 - job_id (uuid), printer, start_time, end_time, status, filename, metadata(json)
 
@@ -87,6 +95,9 @@ metrics (Hypertable):
 
 events (Hypertable):
 - time, printer, job_id, event_type(text), payload(json)
+
+timelapse_videos:
+- video_id (uuid), job_id, printer, created_at, filename, duration_sec, frame_count, file_size_bytes, status, error_message
 
 Collector Hinweise
 ------------------
@@ -100,7 +111,11 @@ Implementierte Features (2026-01-02)
 ✅ TimescaleDB Retention/Compression Policies vorbereitet
 ✅ Kamera-Service mit automatischen Snapshots (alle 30s)
 ✅ Timelapse-Support (Job-spezifische Ordner)
+✅ Automatische Timelapse-Generierung bei Job-Ende ⭐ NEU!
 ✅ Timelapse-Generator Script (MP4 mit ffmpeg)
+✅ REST API (FastAPI) mit vollständigen Endpoints ⭐ NEU!
+✅ Multi-Printer Support (Docker Compose Profiles) ⭐ NEU!
+✅ Drucker-Registrierung Script (add_printer.sh) ⭐ NEU!
 ✅ Web-UI Dashboard (Flask, Port 5001)
 ✅ Mobile-optimiertes Dashboard
 ✅ Setup-Script für einfache Installation
@@ -108,11 +123,41 @@ Implementierte Features (2026-01-02)
 ✅ Firmware-Backup-Script (via SSH)
 ✅ Git Repository mit vollständiger Historie
 
+REST API Endpoints (2026-01-02)
+--------------------------------
+GET    /api/v1/printers                          Liste aller Drucker
+GET    /api/v1/printers/{printer}/status         Aktueller Status
+GET    /api/v1/printers/{printer}/jobs           Job-Historie
+GET    /api/v1/printers/{printer}/jobs/{job_id}  Job-Details
+GET    /api/v1/printers/{printer}/metrics        Metriken
+GET    /api/v1/printers/{printer}/snapshots      Snapshot-Liste
+GET    /api/v1/printers/{printer}/timelapses     Timelapse-Videos
+GET    /api/v1/snapshots/{printer}/{filename}    Snapshot herunterladen
+GET    /api/v1/timelapses/{printer}/{job_id}     Timelapse herunterladen
+POST   /api/v1/printers/{printer}/timelapse/{job_id}  Timelapse manuell generieren
+
+Multi-Printer Setup
+-------------------
+Drucker 1 (Standard): Immer aktiv
+Drucker 2+: Aktivieren mit Docker Compose Profiles
+
+Beispiel .env:
+  PRINTER2_NAME=k2plus-2
+  PRINTER2_MOONRAKER_HOST=192.168.178.84
+  PRINTER2_MOONRAKER_PORT=7125
+  PRINTER2_CAMERA_HOST=192.168.178.84
+  PRINTER2_CAMERA_PORT=8000
+
+Aktivieren:
+  docker compose --profile printer2 up -d
+
+Neuen Drucker hinzufügen:
+  ./scripts/add_printer.sh <name> <host> [port] [camera_host] [camera_port]
+
 Mögliche zukünftige Erweiterungen
 ----------------------------------
 1) Home Assistant Integration (MQTT Discovery)
 2) Telegram/Discord Notifications (bei error/cancelled)
-3) REST API für externe Tools
-4) Print-Statistics Dashboard (Erfolgsrate, Kosten)
-5) Automatic Timelapse bei Job-Ende
-6) Multi-Printer Support
+3) Print-Statistics Dashboard (Erfolgsrate, Kosten)
+4) Enhanced Web-UI mit Multi-Printer Übersicht
+5) Grafana Dashboard mit Multi-Printer Support

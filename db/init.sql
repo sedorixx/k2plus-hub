@@ -1,5 +1,17 @@
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 
+-- Printer configuration
+CREATE TABLE IF NOT EXISTS printers (
+  printer_name     TEXT PRIMARY KEY,
+  moonraker_host   TEXT NOT NULL,
+  moonraker_port   INT  NOT NULL DEFAULT 7125,
+  camera_host      TEXT NULL,
+  camera_port      INT  NULL DEFAULT 8000,
+  enabled          BOOLEAN NOT NULL DEFAULT true,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  metadata         JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
 -- Print-level metadata / outcomes
 CREATE TABLE IF NOT EXISTS jobs (
   job_id      UUID PRIMARY KEY,
@@ -41,3 +53,22 @@ SELECT create_hypertable('events', 'time', if_not_exists => TRUE);
 
 CREATE INDEX IF NOT EXISTS events_type_time_idx ON events (event_type, time DESC);
 CREATE INDEX IF NOT EXISTS events_printer_time_idx ON events (printer, time DESC);
+
+-- Timelapse video tracking
+CREATE TABLE IF NOT EXISTS timelapse_videos (
+  video_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id           UUID NOT NULL,
+  printer          TEXT NOT NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  filename         TEXT NOT NULL,
+  duration_sec     FLOAT NULL,
+  frame_count      INT NULL,
+  file_size_bytes  BIGINT NULL,
+  status           TEXT NOT NULL DEFAULT 'generating',
+  error_message    TEXT NULL,
+  metadata         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS timelapse_videos_job_idx ON timelapse_videos (job_id);
+CREATE INDEX IF NOT EXISTS timelapse_videos_printer_idx ON timelapse_videos (printer, created_at DESC);

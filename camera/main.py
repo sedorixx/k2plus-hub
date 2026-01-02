@@ -1,9 +1,11 @@
 import asyncio
 import os
+import subprocess
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Set
 
 import aiohttp
 import asyncpg
@@ -32,8 +34,10 @@ class CameraService:
         self.db_url = os.environ["DATABASE_URL"]
         self.current_job_id: Optional[str] = None
         self.is_printing = False
+        self.processed_jobs: Set[str] = set()  # Track jobs we've already generated timelapses for
         
         print(f"[camera] Camera Service initialized")
+        print(f"[camera] Printer: {self.printer_name}")
         print(f"[camera] Camera: http://{self.camera_host}:{self.camera_port}")
         print(f"[camera] Snapshot interval: {self.snapshot_interval}s")
         print(f"[camera] Snapshot dir: {self.snapshot_dir}")
@@ -77,6 +81,154 @@ class CameraService:
         filename.write_bytes(image_data)
         return filename
 
+    async def generate_timelapse_for_job(self, pool: asyncpg.Pool, job_id: str) -> bool:
+        """Generate timelapse video from snapshots for a completed job."""
+        job_dir = self.timelapse_dir / job_id
+        
+        if not job_dir.exists():
+            print(f"[camera] No snapshots found for job {job_id}")
+            return False
+        
+        # Count frames
+        frames = sorted(job_dir.glob("*.jpg"))
+        frame_count = len(frames)
+        
+        if frame_count < 10:
+            print(f"[camera] Not enough frames ({frame_count}) for timelapse {job_id}")
+            return False
+        
+        video_path = job_dir / "timelapse.mp4"
+        
+        # Check if already exists
+        if video_path.exists():
+            print(f"[camera] Timelapse already exists for job {job_id}")
+            return True
+        
+        print(f"[camera] Generating timelapse for job {job_id} ({frame_count} frames)...")
+        
+        # Insert initial record
+        video_id = uuid.uuid4()
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO timelapse_videos 
+                    (video_id, job_id, printer, filename, frame_count, status)
+                    VALUES ($1, $2, $3, $4, $5, 'generating')
+                    """,
+                    video_id,
+                    uuid.UUID(job_id),
+                    self.printer_name,
+                    str(video_path.relative_to(self.snapshot_dir)),
+                    frame_count,
+                )
+        except Exception as e:
+            print(f"[camera] Error inserting timelapse record: {e}")
+            return False
+        
+        # Generate timelapse using ffmpeg
+        try:
+            # Use ffmpeg to create video from images
+            # -framerate 30: 30 fps output
+            # -pattern_type glob: use glob pattern for input files
+            # -i '*.jpg': input pattern
+            # -c:v libx264: H.264 codec
+            # -pix_fmt yuv420p: Pixel format for compatibility
+            # -movflags +faststart: Optimize for streaming
+            result = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-y",  # Overwrite output file
+                "-framerate", "30",
+                "-pattern_type", "glob",
+                "-i", str(job_dir / "*.jpg"),
+                "-c:v", "libx264",
+                "-preset", "medium",
+                "-crf", "23",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                str(video_path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            
+            stdout, stderr = await result.communicate()
+            
+            if result.returncode != 0:
+                error_msg = stderr.decode() if stderr else "Unknown error"
+                print(f"[camera] ffmpeg error: {error_msg}")
+                
+                # Update status to failed
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        """
+                        UPDATE timelapse_videos 
+                        SET status = 'failed', error_message = $2
+                        WHERE video_id = $1
+                        """,
+                        video_id,
+                        error_msg[:500],  # Limit error message length
+                    )
+                return False
+            
+            # Get video info
+            file_size = video_path.stat().st_size
+            
+            # Get duration using ffprobe
+            duration = None
+            try:
+                probe_result = await asyncio.create_subprocess_exec(
+                    "ffprobe",
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    str(video_path),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, _ = await probe_result.communicate()
+                if probe_result.returncode == 0:
+                    duration = float(stdout.decode().strip())
+            except Exception as e:
+                print(f"[camera] Could not determine video duration: {e}")
+            
+            # Update record with success
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    UPDATE timelapse_videos 
+                    SET status = 'completed',
+                        duration_sec = $2,
+                        file_size_bytes = $3
+                    WHERE video_id = $1
+                    """,
+                    video_id,
+                    duration,
+                    file_size,
+                )
+            
+            print(f"[camera] ✅ Timelapse generated: {video_path.name} ({file_size / 1024 / 1024:.1f} MB)")
+            return True
+            
+        except Exception as e:
+            print(f"[camera] Error generating timelapse: {e}")
+            
+            # Update status to failed
+            try:
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        """
+                        UPDATE timelapse_videos 
+                        SET status = 'failed', error_message = $2
+                        WHERE video_id = $1
+                        """,
+                        video_id,
+                        str(e)[:500],
+                    )
+            except Exception:
+                pass
+            
+            return False
+    
     async def cleanup_old_snapshots(self, keep_days: int = 7) -> None:
         """Remove snapshots older than keep_days."""
         cutoff = time.time() - (keep_days * 86400)
@@ -136,16 +288,72 @@ class CameraService:
                     print(f"[camera] Error in snapshot loop: {e}")
                 
                 await asyncio.sleep(self.snapshot_interval)
+    
+    async def job_monitor_loop(self, pool: asyncpg.Pool) -> None:
+        """Monitor for completed jobs and generate timelapses."""
+        check_interval = 30  # Check every 30 seconds
+        
+        while True:
+            try:
+                if not self.timelapse_enabled:
+                    await asyncio.sleep(check_interval)
+                    continue
+                
+                # Find completed jobs that need timelapses
+                async with pool.acquire() as conn:
+                    rows = await conn.fetch(
+                        """
+                        SELECT DISTINCT j.job_id::text
+                        FROM jobs j
+                        WHERE j.printer = $1
+                          AND j.end_time IS NOT NULL
+                          AND j.status IN ('complete', 'cancelled', 'error')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM timelapse_videos tv
+                              WHERE tv.job_id = j.job_id
+                              AND tv.status IN ('completed', 'generating')
+                          )
+                        ORDER BY j.end_time DESC
+                        LIMIT 10
+                        """,
+                        self.printer_name,
+                    )
+                
+                for row in rows:
+                    job_id = row["job_id"]
+                    
+                    # Skip if we've already processed this job (in case of transient failures)
+                    if job_id in self.processed_jobs:
+                        continue
+                    
+                    print(f"[camera] Found completed job {job_id}, generating timelapse...")
+                    success = await self.generate_timelapse_for_job(pool, job_id)
+                    
+                    # Mark as processed regardless of success to avoid infinite retries
+                    self.processed_jobs.add(job_id)
+                    
+                    # Limit size of processed set
+                    if len(self.processed_jobs) > 1000:
+                        self.processed_jobs = set(list(self.processed_jobs)[-500:])
+                
+            except Exception as e:
+                print(f"[camera] Error in job monitor loop: {e}")
+            
+            await asyncio.sleep(check_interval)
 
     async def run(self) -> None:
         """Run camera service."""
         print(f"[camera] Starting camera service...")
         
         # Connect to database
-        pool = await asyncpg.create_pool(self.db_url, min_size=1, max_size=2)
+        pool = await asyncpg.create_pool(self.db_url, min_size=1, max_size=3)
         
         try:
-            await self.snapshot_loop(pool)
+            # Run both loops concurrently
+            await asyncio.gather(
+                self.snapshot_loop(pool),
+                self.job_monitor_loop(pool),
+            )
         finally:
             await pool.close()
 

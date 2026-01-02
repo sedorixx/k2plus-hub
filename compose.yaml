@@ -54,6 +54,7 @@ services:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
 
+  # Default printer collector (printer1)
   k2-collector:
     build:
       context: ./collector
@@ -62,14 +63,50 @@ services:
       timescaledb:
         condition: service_healthy
     environment:
-      PRINTER_NAME: ${PRINTER_NAME:-k2plus}
-      MOONRAKER_HOST: ${MOONRAKER_HOST:?set in .env}
-      MOONRAKER_PORT: ${MOONRAKER_PORT:-7125}
+      PRINTER_NAME: ${PRINTER1_NAME:-k2plus}
+      MOONRAKER_HOST: ${PRINTER1_MOONRAKER_HOST:-${MOONRAKER_HOST:?set in .env}}
+      MOONRAKER_PORT: ${PRINTER1_MOONRAKER_PORT:-${MOONRAKER_PORT:-7125}}
       MOONRAKER_WS_SCHEME: ${MOONRAKER_WS_SCHEME:-ws}
       SAMPLE_INTERVAL_SEC: ${SAMPLE_INTERVAL_SEC:-1}
       SNAPSHOT_INTERVAL_SEC: ${SNAPSHOT_INTERVAL_SEC:-10}
       DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
 
+  # Additional printer collectors (optional, via profiles)
+  k2-collector-printer2:
+    profiles: ["printer2"]
+    build:
+      context: ./collector
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PRINTER_NAME: ${PRINTER2_NAME:?set in .env for printer2}
+      MOONRAKER_HOST: ${PRINTER2_MOONRAKER_HOST:?set in .env for printer2}
+      MOONRAKER_PORT: ${PRINTER2_MOONRAKER_PORT:-7125}
+      MOONRAKER_WS_SCHEME: ${MOONRAKER_WS_SCHEME:-ws}
+      SAMPLE_INTERVAL_SEC: ${SAMPLE_INTERVAL_SEC:-1}
+      SNAPSHOT_INTERVAL_SEC: ${SNAPSHOT_INTERVAL_SEC:-10}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+
+  k2-collector-printer3:
+    profiles: ["printer3"]
+    build:
+      context: ./collector
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PRINTER_NAME: ${PRINTER3_NAME:?set in .env for printer3}
+      MOONRAKER_HOST: ${PRINTER3_MOONRAKER_HOST:?set in .env for printer3}
+      MOONRAKER_PORT: ${PRINTER3_MOONRAKER_PORT:-7125}
+      MOONRAKER_WS_SCHEME: ${MOONRAKER_WS_SCHEME:-ws}
+      SAMPLE_INTERVAL_SEC: ${SAMPLE_INTERVAL_SEC:-1}
+      SNAPSHOT_INTERVAL_SEC: ${SNAPSHOT_INTERVAL_SEC:-10}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+
+  # Default printer camera (printer1)
   camera:
     build:
       context: ./camera
@@ -78,16 +115,72 @@ services:
       timescaledb:
         condition: service_healthy
     environment:
-      PRINTER_NAME: ${PRINTER_NAME:-k2plus}
-      MOONRAKER_HOST: ${MOONRAKER_HOST:?set in .env}
-      CAMERA_HOST: ${CAMERA_HOST:-${MOONRAKER_HOST}}
-      CAMERA_PORT: ${CAMERA_PORT:-8000}
+      PRINTER_NAME: ${PRINTER1_NAME:-k2plus}
+      MOONRAKER_HOST: ${PRINTER1_MOONRAKER_HOST:-${MOONRAKER_HOST:?set in .env}}
+      CAMERA_HOST: ${PRINTER1_CAMERA_HOST:-${CAMERA_HOST:-${MOONRAKER_HOST}}}
+      CAMERA_PORT: ${PRINTER1_CAMERA_PORT:-${CAMERA_PORT:-8000}}
       CAMERA_SNAPSHOT_INTERVAL: ${CAMERA_SNAPSHOT_INTERVAL:-30}
       TIMELAPSE_ENABLED: ${TIMELAPSE_ENABLED:-true}
       SNAPSHOT_DIR: /snapshots
       DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
     volumes:
       - snapshots_data:/snapshots
+
+  # Additional printer cameras (optional, via profiles)
+  camera-printer2:
+    profiles: ["printer2"]
+    build:
+      context: ./camera
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PRINTER_NAME: ${PRINTER2_NAME:?set in .env for printer2}
+      MOONRAKER_HOST: ${PRINTER2_MOONRAKER_HOST:?set in .env for printer2}
+      CAMERA_HOST: ${PRINTER2_CAMERA_HOST:-${PRINTER2_MOONRAKER_HOST}}
+      CAMERA_PORT: ${PRINTER2_CAMERA_PORT:-8000}
+      CAMERA_SNAPSHOT_INTERVAL: ${CAMERA_SNAPSHOT_INTERVAL:-30}
+      TIMELAPSE_ENABLED: ${TIMELAPSE_ENABLED:-true}
+      SNAPSHOT_DIR: /snapshots
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+    volumes:
+      - snapshots_data:/snapshots
+
+  camera-printer3:
+    profiles: ["printer3"]
+    build:
+      context: ./camera
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      PRINTER_NAME: ${PRINTER3_NAME:?set in .env for printer3}
+      MOONRAKER_HOST: ${PRINTER3_MOONRAKER_HOST:?set in .env for printer3}
+      CAMERA_HOST: ${PRINTER3_CAMERA_HOST:-${PRINTER3_MOONRAKER_HOST}}
+      CAMERA_PORT: ${PRINTER3_CAMERA_PORT:-8000}
+      CAMERA_SNAPSHOT_INTERVAL: ${CAMERA_SNAPSHOT_INTERVAL:-30}
+      TIMELAPSE_ENABLED: ${TIMELAPSE_ENABLED:-true}
+      SNAPSHOT_DIR: /snapshots
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+    volumes:
+      - snapshots_data:/snapshots
+
+  api:
+    build:
+      context: ./api
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-k2hub}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB:-k2hub}
+      SNAPSHOT_DIR: /snapshots
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - snapshots_data:/snapshots:ro
 
   webui:
     build:
