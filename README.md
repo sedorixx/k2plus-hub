@@ -105,14 +105,17 @@ docker compose logs -f k2-collector
   - Login: `admin` / (dein GRAFANA_ADMIN_PASSWORD)
 - **TimescaleDB**: localhost:5432
 
-### Remote (LogMeIn Hamachi)
+### Remote (VPN / Tunnel)
 
-1. LogMeIn Hamachi installieren ([vpn.net](https://vpn.net))
-2. Netzwerk erstellen oder beitreten
-3. Hamachi-IP notieren (z.B. `25.x.x.x`)
-4. Von Remote-Rechner (ebenfalls im Hamachi-Netzwerk):
-   - Fluidd: `http://25.x.x.x:8080`
-   - Grafana: `http://25.x.x.x:3000`
+Empfohlen (privat, ohne Port-Forwarding): **Tailscale** oder **ZeroTier** auf dem Host installieren.
+Dann sind die Dienste über die VPN-IP erreichbar:
+
+- Fluidd: `http://<vpn-ip>:8080`
+- Grafana: `http://<vpn-ip>:3000`
+- API: `http://<vpn-ip>:8000`
+- Web-UI: `http://<vpn-ip>:5001`
+
+Alternative (öffentliches HTTPS URL): **Cloudflare Tunnel** (mit Cloudflare Access absichern).
 
 ## Fluidd Konfiguration
 
