@@ -485,6 +485,202 @@ async def trigger_timelapse_generation(
     }
 
 
+# ============================================================================
+# ANOMALY ALERTS ENDPOINTS
+# ============================================================================
+
+class AlertResponse(BaseModel):
+    """Alert response model"""
+    id: int
+    timestamp: datetime
+    printer_id: str
+    severity: str
+    type: str
+    message: str
+    value: float
+    expected_min: float
+    expected_max: float
+    confidence: float
+    acknowledged: bool
+
+
+@app.get("/alerts", response_model=List[AlertResponse], tags=["Monitoring"])
+async def get_alerts(
+    printer_id: Optional[str] = Query(None, description="Filter by printer ID"),
+    severity: Optional[str] = Query(None, description="Filter by severity (low, medium, high, critical)"),
+    alert_type: Optional[str] = Query(None, description="Filter by type (temperature, timing, detection, vibration)"),
+    hours: int = Query(24, description="Hours to look back", ge=1, le=168),
+    acknowledged: Optional[bool] = Query(None, description="Filter by acknowledgment status"),
+    limit: int = Query(100, description="Maximum results", ge=1, le=1000)
+):
+    """Get anomaly alerts"""
+    pool = await get_db_pool()
+    
+    query = """
+        SELECT id, timestamp, printer_id, severity, type, message,
+               value, expected_min, expected_max, confidence, acknowledged
+        FROM anomaly_alerts
+        WHERE timestamp > NOW() - INTERVAL '%s hours'
+    """ % hours
+    
+    params = []
+    param_count = 1
+    
+    if printer_id:
+        query += f" AND printer_id = ${param_count}"
+        params.append(printer_id)
+        param_count += 1
+    
+    if severity:
+        query += f" AND severity = ${param_count}"
+        params.append(severity)
+        param_count += 1
+    
+    if alert_type:
+        query += f" AND type = ${param_count}"
+        params.append(alert_type)
+        param_count += 1
+    
+    if acknowledged is not None:
+        query += f" AND acknowledged = ${param_count}"
+        params.append(acknowledged)
+        param_count += 1
+    
+    query += f" ORDER BY timestamp DESC LIMIT ${param_count}"
+    params.append(limit)
+    
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(query, *params)
+        return [dict(row) for row in rows]
+
+
+@app.get("/alerts/summary", tags=["Monitoring"])
+async def get_alerts_summary(
+    printer_id: Optional[str] = Query(None, description="Filter by printer ID"),
+    hours: int = Query(24, description="Hours to look back", ge=1, le=168)
+):
+    """Get summary of alerts"""
+    pool = await get_db_pool()
+    
+    query = """
+        SELECT 
+            COUNT(*) as total,
+            COUNT(*) FILTER (WHERE severity = 'critical') as critical,
+            COUNT(*) FILTER (WHERE severity = 'high') as high,
+            COUNT(*) FILTER (WHERE severity = 'medium') as medium,
+            COUNT(*) FILTER (WHERE severity = 'low') as low,
+            COUNT(*) FILTER (WHERE type = 'temperature') as temperature,
+            COUNT(*) FILTER (WHERE type = 'timing') as timing,
+            COUNT(*) FILTER (WHERE type = 'detection') as detection,
+            COUNT(*) FILTER (WHERE type = 'vibration') as vibration,
+            COUNT(*) FILTER (WHERE acknowledged = false) as unacknowledged
+        FROM anomaly_alerts
+        WHERE timestamp > NOW() - INTERVAL '%s hours'
+    """ % hours
+    
+    if printer_id:
+        query += " AND printer_id = $1"
+        
+    async with pool.acquire() as conn:
+        if printer_id:
+            row = await conn.fetchrow(query, printer_id)
+        else:
+            row = await conn.fetchrow(query)
+        
+        return dict(row)
+
+
+@app.post("/alerts/{alert_id}/acknowledge", tags=["Monitoring"])
+async def acknowledge_alert(alert_id: int):
+    """Acknowledge an alert"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "UPDATE anomaly_alerts SET acknowledged = true WHERE id = $1",
+            alert_id
+        )
+        
+        if result == "UPDATE 0":
+            raise HTTPException(status_code=404, detail="Alert not found")
+        
+        return {"message": "Alert acknowledged", "alert_id": alert_id}
+
+
+@app.delete("/alerts/{alert_id}", tags=["Monitoring"])
+async def delete_alert(alert_id: int):
+    """Delete an alert"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "DELETE FROM anomaly_alerts WHERE id = $1",
+            alert_id
+        )
+        
+        if result == "DELETE 0":
+            raise HTTPException(status_code=404, detail="Alert not found")
+        
+        return {"message": "Alert deleted", "alert_id": alert_id}
+
+
+# ============================================================================
+# ENHANCED PRINTER STATUS ENDPOINTS
+# ============================================================================
+
+@app.get("/printers/{printer_id}/status/enhanced", tags=["Printers"])
+async def get_enhanced_printer_status(
+    printer_id: str = PathParam(..., description="Printer ID")
+):
+    """Get enhanced printer status with all details"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            SELECT *
+            FROM enhanced_printer_status
+            WHERE printer_id = $1
+            ORDER BY timestamp DESC
+            LIMIT 1
+        """, printer_id)
+        
+        if not row:
+            raise HTTPException(status_code=404, detail="Printer not found")
+        
+        return dict(row)
+
+
+@app.get("/printers/{printer_id}/status/history", tags=["Printers"])
+async def get_printer_status_history(
+    printer_id: str = PathParam(..., description="Printer ID"),
+    hours: int = Query(24, description="Hours to look back", ge=1, le=168),
+    interval: str = Query("5m", description="Aggregation interval (1m, 5m, 15m, 1h)")
+):
+    """Get historical printer status"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT 
+                time_bucket($2::interval, timestamp) AS bucket,
+                AVG(extruder_temp) as avg_extruder_temp,
+                AVG(extruder_target) as avg_extruder_target,
+                AVG(bed_temp) as avg_bed_temp,
+                AVG(bed_target) as avg_bed_target,
+                AVG(position_z) as avg_z_height,
+                AVG(print_speed) as avg_speed,
+                AVG(flow_rate) as avg_flow,
+                MAX(cpu_temp) as max_cpu_temp
+            FROM enhanced_printer_status
+            WHERE printer_id = $1
+              AND timestamp > NOW() - INTERVAL '%s hours'
+            GROUP BY bucket
+            ORDER BY bucket DESC
+        """ % hours, printer_id, interval)
+        
+        return [dict(row) for row in rows]
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
