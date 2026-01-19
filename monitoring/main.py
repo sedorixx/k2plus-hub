@@ -113,6 +113,10 @@ class MonitoringService:
     
     async def store_alert(self, alert: AnomalyAlert):
         """Store alert in database"""
+        if not self.db_pool:
+            print("Warning: Database pool not initialized, skipping alert storage")
+            return
+        
         async with self.db_pool.acquire() as conn:
             await conn.execute('''
                 INSERT INTO anomaly_alerts 
@@ -126,6 +130,10 @@ class MonitoringService:
     
     async def store_status(self, printer_id: str, status: KlipperStatus):
         """Store enhanced printer status"""
+        if not self.db_pool:
+            print("Warning: Database pool not initialized, skipping status storage")
+            return
+        
         async with self.db_pool.acquire() as conn:
             await conn.execute('''
                 INSERT INTO enhanced_printer_status
@@ -148,13 +156,26 @@ class MonitoringService:
     
     async def monitor_printer(self, printer_id: str, client: KlipperClient):
         """Monitor single printer"""
+        consecutive_errors = 0
+        max_errors = 10
+        
         while self.running:
             try:
                 # Get printer status
                 status = await client.get_status()
+                consecutive_errors = 0  # Reset bei Erfolg
                 
                 # Store status
                 await self.store_status(printer_id, status)
+                
+                # Get metadata für estimated_time wenn verfügbar
+                estimated_time = status.estimated_time
+                if status.filename and estimated_time == 0:
+                    try:
+                        metadata = await client.get_file_metadata(status.filename)
+                        estimated_time = metadata.get('estimated_time', 0)
+                    except:
+                        pass  # Metadata nicht verfügbar, kein Problem
                 
                 # Convert to dict for anomaly detection
                 printer_data = {
@@ -193,8 +214,16 @@ class MonitoringService:
                 await asyncio.sleep(5)
                 
             except Exception as e:
-                print(f"Error monitoring {printer_id}: {e}")
-                await asyncio.sleep(10)
+                consecutive_errors += 1
+                wait_time = min(10 * (2 ** consecutive_errors), 300)  # Exponential backoff, max 5min
+                
+                if consecutive_errors >= max_errors:
+                    print(f"❌ {printer_id}: Too many errors ({max_errors}), stopping monitoring")
+                    break
+                
+                print(f"⚠️ Error monitoring {printer_id} (#{consecutive_errors}): {e}")
+                print(f"   Waiting {wait_time}s before retry...")
+                await asyncio.sleep(wait_time)
     
     async def run(self):
         """Run monitoring service"""

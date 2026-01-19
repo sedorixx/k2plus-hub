@@ -348,3 +348,13 @@ class KlipperClient:
             return await self._request('GET', '/server/stats')
         except:
             return {}
+    
+    async def get_file_metadata(self, filename: str) -> Dict:
+        """Get metadata for a G-code file"""
+        try:
+            # Remove 'gcodes/' prefix if present
+            if filename.startswith('gcodes/'):
+                filename = filename[7:]
+            return await self._request('GET', f'/server/files/metadata?filename={filename}')
+        except:
+            return {}

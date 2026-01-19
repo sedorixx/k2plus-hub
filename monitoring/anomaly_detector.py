@@ -154,28 +154,29 @@ class FailureDetector:
         self.feature_history: List[np.ndarray] = []
         
     def extract_features(self, printer_data: Dict) -> np.ndarray:
-        """Extract features from printer data"""
+        """Extract features from printer data - IMMER 10 Features!"""
+        # WICHTIG: Konsistente Feature-Dimensionen für IsolationForest
         features = []
         
-        # Temperature features
-        if 'extruder' in printer_data:
-            features.append(printer_data['extruder'].get('temperature', 0))
-            features.append(printer_data['extruder'].get('target', 0))
+        # Temperature features (4)
+        extruder = printer_data.get('extruder', {})
+        features.append(extruder.get('temperature', 0))
+        features.append(extruder.get('target', 0))
         
-        if 'bed' in printer_data:
-            features.append(printer_data['bed'].get('temperature', 0))
-            features.append(printer_data['bed'].get('target', 0))
+        bed = printer_data.get('bed', {})
+        features.append(bed.get('temperature', 0))
+        features.append(bed.get('target', 0))
         
-        # Print features
-        if 'print_stats' in printer_data:
-            stats = printer_data['print_stats']
-            features.append(stats.get('print_duration', 0))
-            features.append(stats.get('filament_used', 0))
+        # Print features (3)
+        stats = printer_data.get('print_stats', {})
+        features.append(stats.get('print_duration', 0))
+        features.append(stats.get('filament_used', 0))
+        features.append(stats.get('progress', 0))
             
-        # Motion features
-        if 'toolhead' in printer_data:
-            position = printer_data['toolhead'].get('position', [0, 0, 0, 0])
-            features.extend(position[:3])  # X, Y, Z
+        # Motion features (3)
+        toolhead = printer_data.get('toolhead', {})
+        position = toolhead.get('position', [0, 0, 0, 0])
+        features.extend(position[:3])  # X, Y, Z
         
         return np.array(features)
     
@@ -244,9 +245,17 @@ class VibrationalAnalyzer:
         if len(self.history) > 100:
             self.history = self.history[-100:]
         
-        # Set baseline from first readings
+        # Set baseline from first readings - MEDIAN und Outlier-Entfernung
         if self.baseline_vibration is None and len(self.history) >= 20:
-            self.baseline_vibration = np.mean(self.history)
+            baseline_data = np.array(self.history[:20])
+            # IQR-Methode zur Outlier-Entfernung
+            q1, q3 = np.percentile(baseline_data, [25, 75])
+            iqr = q3 - q1
+            lower = q1 - 1.5 * iqr
+            upper = q3 + 1.5 * iqr
+            clean_data = baseline_data[(baseline_data >= lower) & (baseline_data <= upper)]
+            
+            self.baseline_vibration = np.median(clean_data) if len(clean_data) > 5 else np.median(baseline_data)
     
     def check_excessive_vibration(self) -> Optional[AnomalyAlert]:
         """Check for excessive vibrations"""
@@ -280,39 +289,42 @@ class MonitoringSystem:
         self.failure_detector = FailureDetector()
         self.vibration_analyzer = VibrationalAnalyzer()
         self.alerts: List[AnomalyAlert] = []
+        self.last_alert_time: Dict[str, datetime] = {}  # Alert-Deduplizierung
+        self.alert_cooldown = 60  # Sekunden zwischen gleichen Alerts
         
     async def process_printer_data(self, printer_id: str, data: Dict) -> List[AnomalyAlert]:
         """Process printer data and detect anomalies"""
         alerts = []
         
-        # Check temperature anomalies
+        # Check temperature anomalies - WICHTIG: check_anomaly VOR add_reading!
         if 'extruder' in data:
             temp = data['extruder'].get('temperature')
             if temp:
-                self.temp_detector.add_reading(f"{printer_id}_extruder", temp)
                 alert = self.temp_detector.check_anomaly(f"{printer_id}_extruder", temp)
                 if alert:
                     alert.printer_id = printer_id
                     alerts.append(alert)
+                self.temp_detector.add_reading(f"{printer_id}_extruder", temp)
         
         if 'bed' in data:
             temp = data['bed'].get('temperature')
             if temp:
-                self.temp_detector.add_reading(f"{printer_id}_bed", temp)
                 alert = self.temp_detector.check_anomaly(f"{printer_id}_bed", temp)
                 if alert:
                     alert.printer_id = printer_id
                     alerts.append(alert)
+                self.temp_detector.add_reading(f"{printer_id}_bed", temp)
         
         # Check print time deviation
         if 'print_stats' in data:
             stats = data['print_stats']
             if stats.get('state') == 'printing':
                 estimated = stats.get('estimated_time', 0)
-                progress = stats.get('progress', 0)
+                progress = min(stats.get('progress', 0), 1.0)  # Clamp zu 1.0
                 elapsed = stats.get('print_duration', 0)
                 
-                if estimated > 0 and progress > 0:
+                # Nur wenn genug Fortschritt für verlässliche Vorhersage (mind. 10%)
+                if estimated > 0 and progress >= 0.1:
                     alert = self.time_predictor.predict_deviation(
                         estimated, progress, elapsed
                     )
@@ -336,14 +348,25 @@ class MonitoringSystem:
                 alert.printer_id = printer_id
                 alerts.append(alert)
         
+        # Alert-Deduplizierung: Filtere kürzlich gemeldete Alerts
+        unique_alerts = []
+        now = datetime.now()
+        for alert in alerts:
+            alert_key = f"{alert.printer_id}_{alert.type}_{alert.severity}"
+            last_time = self.last_alert_time.get(alert_key)
+            
+            if not last_time or (now - last_time).total_seconds() > self.alert_cooldown:
+                unique_alerts.append(alert)
+                self.last_alert_time[alert_key] = now
+        
         # Store alerts
-        self.alerts.extend(alerts)
+        self.alerts.extend(unique_alerts)
         
         # Keep last 1000 alerts
         if len(self.alerts) > 1000:
             self.alerts = self.alerts[-1000:]
         
-        return alerts
+        return unique_alerts
     
     def get_recent_alerts(self, minutes: int = 60, 
                          severity: Optional[str] = None) -> List[AnomalyAlert]:
