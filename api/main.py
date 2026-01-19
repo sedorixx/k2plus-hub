@@ -681,6 +681,140 @@ async def get_printer_status_history(
         return [dict(row) for row in rows]
 
 
+# Statistics endpoints
+@app.get("/statistics/printer/{printer_id}", tags=["Statistics"])
+async def get_printer_statistics(
+    printer_id: str = PathParam(..., description="Printer ID"),
+    days: int = Query(30, description="Days to analyze", ge=1, le=365)
+):
+    """Get comprehensive statistics for a printer"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        # Print counts by status
+        stats = await conn.fetchrow("""
+            SELECT 
+                COUNT(*) as total_prints,
+                COUNT(CASE WHEN status = 'completed' THEN 1 END) as successful,
+                COUNT(CASE WHEN status = 'failed' THEN 1 END) as failed,
+                COUNT(CASE WHEN status = 'cancelled' THEN 1 END) as cancelled,
+                SUM(EXTRACT(EPOCH FROM (end_time - start_time))/3600) as total_hours,
+                AVG(EXTRACT(EPOCH FROM (end_time - start_time))/3600) as avg_hours
+            FROM jobs
+            WHERE printer = $1
+              AND start_time >= NOW() - INTERVAL '%s days'
+              AND end_time IS NOT NULL
+        """ % days, printer_id)
+        
+        # Most printed file
+        most_printed = await conn.fetchrow("""
+            SELECT filename, COUNT(*) as count
+            FROM jobs
+            WHERE printer = $1
+              AND start_time >= NOW() - INTERVAL '%s days'
+              AND filename IS NOT NULL
+            GROUP BY filename
+            ORDER BY count DESC
+            LIMIT 1
+        """ % days, printer_id)
+        
+        result = dict(stats)
+        result['success_rate'] = (stats['successful'] / stats['total_prints'] * 100) if stats['total_prints'] > 0 else 0
+        result['most_printed_file'] = most_printed['filename'] if most_printed else None
+        result['most_printed_count'] = most_printed['count'] if most_printed else 0
+        
+        return result
+
+
+@app.get("/statistics/global", tags=["Statistics"])
+async def get_global_statistics(
+    days: int = Query(30, description="Days to analyze", ge=1, le=365)
+):
+    """Get global statistics across all printers"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        # Global stats
+        global_stats = await conn.fetchrow("""
+            SELECT 
+                COUNT(*) as total_prints,
+                COUNT(CASE WHEN status = 'completed' THEN 1 END) as successful,
+                COUNT(CASE WHEN status = 'failed' THEN 1 END) as failed,
+                SUM(EXTRACT(EPOCH FROM (end_time - start_time))/3600) as total_hours
+            FROM jobs
+            WHERE start_time >= NOW() - INTERVAL '%s days'
+              AND end_time IS NOT NULL
+        """ % days)
+        
+        # Per-printer breakdown
+        printer_stats = await conn.fetch("""
+            SELECT 
+                printer,
+                COUNT(*) as prints,
+                COUNT(CASE WHEN status = 'completed' THEN 1 END) as successful
+            FROM jobs
+            WHERE start_time >= NOW() - INTERVAL '%s days'
+              AND end_time IS NOT NULL
+            GROUP BY printer
+            ORDER BY prints DESC
+        """ % days)
+        
+        result = dict(global_stats)
+        result['success_rate'] = (global_stats['successful'] / global_stats['total_prints'] * 100) if global_stats['total_prints'] > 0 else 0
+        result['printers'] = [
+            {
+                'printer': r['printer'],
+                'prints': r['prints'],
+                'successful': r['successful'],
+                'success_rate': (r['successful'] / r['prints'] * 100) if r['prints'] > 0 else 0
+            }
+            for r in printer_stats
+        ]
+        
+        return result
+
+
+@app.get("/statistics/failures", tags=["Statistics"])
+async def get_failure_analysis(
+    days: int = Query(30, description="Days to analyze", ge=1, le=365)
+):
+    """Analyze print failures"""
+    pool = await get_db_pool()
+    
+    async with pool.acquire() as conn:
+        # Failures by type
+        failure_types = await conn.fetch("""
+            SELECT 
+                type,
+                severity,
+                COUNT(*) as count
+            FROM anomaly_alerts
+            WHERE timestamp >= NOW() - INTERVAL '%s days'
+              AND severity IN ('high', 'critical')
+            GROUP BY type, severity
+            ORDER BY count DESC
+        """ % days)
+        
+        # Failures by printer
+        failures_by_printer = await conn.fetch("""
+            SELECT 
+                printer_id,
+                COUNT(*) as failure_count
+            FROM anomaly_alerts
+            WHERE timestamp >= NOW() - INTERVAL '%s days'
+              AND severity IN ('high', 'critical')
+            GROUP BY printer_id
+            ORDER BY failure_count DESC
+        """ % days)
+        
+        return {
+            'total_failures': sum(r['count'] for r in failure_types),
+            'failure_types': [dict(r) for r in failure_types],
+            'by_printer': [dict(r) for r in failures_by_printer]
+        }
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
+
